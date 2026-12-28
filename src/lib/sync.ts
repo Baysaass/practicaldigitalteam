@@ -34,6 +34,23 @@ export async function syncIfStale() {
 }
 
 /**
+ * Stored keys that a full pull no longer returned: deleted or moved in Jira. A lost permission or a
+ * partial answer looks the same, so only spaces that still returned issues are cleaned, and nothing
+ * is removed when an unusually large share is missing.
+ */
+export function staleKeys(stored: string[], fetched: string[]): string[] {
+  const space = (key: string) => key.slice(0, key.lastIndexOf("-"));
+  const seen = new Set(fetched);
+  const spaces = new Set(fetched.map(space));
+  const stale = stored.filter((key) => !seen.has(key) && spaces.has(space(key)));
+  if (stale.length > Math.max(20, stored.length * 0.1)) {
+    console.warn(`Jira sync: ${stale.length} of ${stored.length} issues are missing; not deleting that many at once.`);
+    return [];
+  }
+  return stale;
+}
+
+/**
  * Pull issues from every Jira space and upsert them. Usually only what changed since the last
  * successful sync; once a day (and on the first run or a filter change) the whole history, which
  * also picks up old issues of a space the token has only just been given access to.
@@ -88,11 +105,21 @@ export async function runSync(trigger: "cron" | "auto", full: boolean = false) {
       if (links.length) await db.insert(issueSprints).values(links).onConflictDoNothing();
     }
 
+    // after a complete, unfiltered pull, drop what Jira no longer has
+    let removed = 0;
+    if (!since && !process.env.JIRA_SYNC_FILTER && raw.length < 20_000) {
+      const stored = await db.select({ key: issues.key }).from(issues);
+      const stale = staleKeys(stored.map((r) => r.key), rows.map((r) => r.row.key));
+      if (stale.length) await db.delete(issues).where(inArray(issues.key, stale));
+      removed = stale.length;
+      if (removed) console.log(`Jira sync: removed ${removed} issues: ${stale.join(", ")}`);
+    }
+
     await db
       .update(syncRuns)
       .set({ status: "ok", finishedAt: new Date(), issues: rows.length, sprints: sprintMap.size, message: jql })
       .where(eq(syncRuns.id, run.id));
-    return { issues: rows.length, sprints: sprintMap.size };
+    return { issues: rows.length, sprints: sprintMap.size, removed };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     await db.update(syncRuns).set({ status: "error", finishedAt: new Date(), message }).where(eq(syncRuns.id, run.id));
