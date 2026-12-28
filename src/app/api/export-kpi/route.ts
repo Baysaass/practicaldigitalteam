@@ -100,15 +100,16 @@ export async function GET(req: NextRequest) {
       return endDate;
     };
 
-    // Filter tasks belonging to this quarter window:
-    // Either resolved in range, or taken in range, or target due in range
-    const quarterTasks = allPersonIssues.filter((t) => {
-      const targetDue = getTaskDue(t);
-      const resolved = t.resolvedAt ? t.resolvedAt >= startDate && t.resolvedAt <= endDate : false;
-      const taken = t.takenAt ? t.takenAt >= startDate && t.takenAt <= endDate : false;
-      const due = targetDue ? targetDue >= startDate && targetDue <= endDate : false;
-      return resolved || taken || due;
-    });
+    // A task belongs to the quarter if it was created, closed, updated, taken or due inside it
+    const inRange = (d: Date | null) => !!d && d >= startDate && d <= endDate;
+    const quarterTasks = allPersonIssues.filter(
+      (t) =>
+        inRange(t.createdAt) ||
+        inRange(t.resolvedAt) ||
+        inRange(t.jiraUpdatedAt) ||
+        inRange(t.takenAt) ||
+        inRange(getTaskDue(t)),
+    );
 
     // Also fetch manager ratings and persistent profiles from settings
     const [[rating], [settingsRow]] = await Promise.all([
