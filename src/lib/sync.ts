@@ -1,5 +1,5 @@
 import "server-only";
-import { desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { getDb } from "@/db";
 import { issueSprints, issues, sprints, syncRuns } from "@/db/schema";
@@ -34,8 +34,9 @@ export async function syncIfStale() {
 }
 
 /**
- * Pull issues from every Jira space and upsert them: the whole history on the first run
- * (or when the filter changes), afterwards only what changed since the last successful sync.
+ * Pull issues from every Jira space and upsert them. Usually only what changed since the last
+ * successful sync; once a day (and on the first run or a filter change) the whole history, which
+ * also picks up old issues of a space the token has only just been given access to.
  */
 export async function runSync(trigger: "cron" | "auto", full: boolean = false) {
   const db = await getDb();
@@ -52,9 +53,17 @@ export async function runSync(trigger: "cron" | "auto", full: boolean = false) {
       .where(eq(syncRuns.status, "ok"))
       .orderBy(desc(syncRuns.startedAt))
       .limit(1);
-    const sameFilter = prev?.message?.startsWith(`(${cfg.jql})`);
-    const since = !full && sameFilter ? new Date(prev.startedAt.getTime() - 86_400_000) : null;
-    const jql = `(${cfg.jql})${since ? ` AND updated >= "${jqlDate(since)}"` : ""} ORDER BY updated ASC`;
+    // the logged query tells full runs apart from incremental ones
+    const fullJql = `(${cfg.jql}) ORDER BY updated ASC`;
+    const [lastFull] = await db
+      .select()
+      .from(syncRuns)
+      .where(and(eq(syncRuns.status, "ok"), eq(syncRuns.message, fullJql)))
+      .orderBy(desc(syncRuns.startedAt))
+      .limit(1);
+    const fullDue = !lastFull || Date.now() - lastFull.startedAt.getTime() >= 24 * HOUR;
+    const since = !full && !fullDue && prev ? new Date(prev.startedAt.getTime() - 86_400_000) : null;
+    const jql = since ? `(${cfg.jql}) AND updated >= "${jqlDate(since)}" ORDER BY updated ASC` : fullJql;
 
     const raw = await searchIssues(cfg, jql);
     const sprintMap = new Map<number, JiraSprint>();
