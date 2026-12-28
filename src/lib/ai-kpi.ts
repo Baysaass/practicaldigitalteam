@@ -28,7 +28,12 @@ export type AiRoutineTaskResult = {
 
 export type AiExecutiveSummary = {
   goalsSummary: string; // Sheet 1 B9
-  resultsSummary: string; // Sheet 1 B19
+  resultsSummary: string; // Sheet 1 B19, opening paragraph
+  highlights: { title: string; text: string }[]; // B19, one block per theme
+  training: string; // B20
+  initiatives: string; // B21
+  improvements: string; // B22
+  conclusion: string; // B23
 };
 
 export type PersonProfileForAi = {
@@ -122,26 +127,33 @@ JSON: {"taskResults":[{"key":"...","roleDesc":"...","evidence":"..."}]}`);
     }
   };
 
+  // runs after the batches, so it can build on the per-task evidence
   const writeSummary = () =>
     askOpenAi(apiKey, `${who}
-Нийт ${summaryStats.total} үндсэн даалгавраас ${summaryStats.done} дууссан (${summaryStats.completionPct}%), хугацаандаа ${summaryStats.onTimePct}%.
+${summaryStats.done < summaryStats.total ? "Дуусаагүй ажил бий." : "Бүх үндсэн даалгавар дууссан."}${summaryStats.onTimePct < 100 ? " Зарим ажил төлөвлөсөн хугацаанаас хоцорсон." : ""}
+Тоо, хувь огт бичихгүй: тоон үзүүлэлт тайлангийн хүснэгтэд тусдаа байгаа.
 ${routine ? `Jira дээр бүртгэгддэггүй тогтмол үүрэг: ${routine}` : ""}
-Даалгаврын гарчгууд:
-${tasks.slice(0, 80).map((t) => `- ${t.summary}${t.isDone ? "" : " (дуусаагүй)"}`).join("\n")}
+Ажлууд:
+${tasks.slice(0, 120).map((t) => `- ${t.summary}${t.isDone ? "" : " (дуусаагүй)"}: ${(tasksMap.get(t.key)?.evidence ?? "").slice(0, 160)}`).join("\n")}
 
-JSON: {"goalsSummary":"улирлын зорилтын биелэлт, 3-4 өгүүлбэр","resultsSummary":"үр дүнгийн дүгнэлт, 3-4 өгүүлбэр","routineTaskResults":${
-      routine ? '[{"title":"тогтмол үүргийн нэр","roleDesc":"1-2 өгүүлбэр","evidence":"1-2 өгүүлбэр"}] (1-3 ширхэг)' : "[]"
-    }}`);
+Дэлгэрэнгүй, бодит ажлуудыг нэрлэсэн тайлан бич. JSON:
+{
+ "goalsSummary": "улирлын зорилтын биелэлт, 3-4 өгүүлбэр",
+ "resultsSummary": "гүйцэтгэсэн ажлын ерөнхий дүгнэлт, 3-4 өгүүлбэр",
+ "highlights": [{"title": "сэдэв/төслийн товч нэр", "text": "энэ сэдвээр яг юу хийсэн, ямар ажлууд орсон, 2-4 өгүүлбэр"}],
+ "training": "ажлуудаас харагдах сургалт, мэдлэг хуваалцах, судалгаа, нийгмийн ажил, 2-4 өгүүлбэр; тийм ажил огт байхгүй бол хоосон мөр",
+ "initiatives": "санаачилж гүйцэтгэсэн сайжруулалт, санал, 2-4 өгүүлбэр; байхгүй бол хоосон мөр",
+ "improvements": "дуусаагүй эсвэл хоцорсон ажилд тулгуурласан сайжруулах зөвлөмж, 2-3 өгүүлбэр",
+ "conclusion": "улирлын ерөнхий үнэлгээ, 4-6 өгүүлбэр",
+ "routineTaskResults": ${routine ? '[{"title":"тогтмол үүргийн нэр","roleDesc":"1-2 өгүүлбэр","evidence":"1-2 өгүүлбэр"}] (1-3 ширхэг)' : "[]"}
+}
+"highlights" нь ажлын хэмжээнээс хамааран 4-7 сэдэв байна.`);
 
-  const [summary] = await Promise.all([
-    writeSummary(),
-    (async () => {
-      for (let i = 0; i < batches.length; i += PARALLEL) await Promise.all(batches.slice(i, i + PARALLEL).map(writeBatch));
-      // one more pass for anything the model left out
-      const missed = tasks.filter((t) => !tasksMap.has(t.key));
-      for (let i = 0; i < missed.length && tasksMap.size; i += BATCH_SIZE) await writeBatch(missed.slice(i, i + BATCH_SIZE));
-    })(),
-  ]);
+  for (let i = 0; i < batches.length; i += PARALLEL) await Promise.all(batches.slice(i, i + PARALLEL).map(writeBatch));
+  // one more pass for anything the model left out
+  const missed = tasks.filter((t) => !tasksMap.has(t.key));
+  for (let i = 0; i < missed.length && tasksMap.size; i += BATCH_SIZE) await writeBatch(missed.slice(i, i + BATCH_SIZE));
+  const summary = await writeSummary();
 
   const routineTasks = ((summary?.routineTaskResults ?? []) as AiRoutineTaskResult[]).filter((r) => r.title && r.roleDesc && r.evidence);
   return {
@@ -149,7 +161,17 @@ JSON: {"goalsSummary":"улирлын зорилтын биелэлт, 3-4 өг�
     routineTasks: routineTasks.length ? routineTasks : fallbackRoutine,
     executiveSummary:
       summary?.goalsSummary && summary?.resultsSummary
-        ? { goalsSummary: String(summary.goalsSummary), resultsSummary: String(summary.resultsSummary) }
+        ? {
+            goalsSummary: String(summary.goalsSummary),
+            resultsSummary: String(summary.resultsSummary),
+            highlights: Array.isArray(summary.highlights)
+              ? (summary.highlights as { title?: string; text?: string }[]).flatMap((h) => (h.title && h.text ? [{ title: h.title, text: h.text }] : []))
+              : [],
+            training: String(summary.training ?? "").trim(),
+            initiatives: String(summary.initiatives ?? "").trim(),
+            improvements: String(summary.improvements ?? "").trim(),
+            conclusion: String(summary.conclusion ?? "").trim(),
+          }
         : null,
   };
 }
@@ -172,7 +194,7 @@ async function askOpenAi(apiKey: string, prompt: string): Promise<Record<string,
           reasoning_effort: "low",
           max_completion_tokens: 12000,
         }),
-        signal: AbortSignal.timeout(90_000),
+        signal: AbortSignal.timeout(120_000),
       });
       if (!res.ok) {
         console.warn(`KPI model ${model} failed (${res.status}):`, (await res.text()).slice(0, 300));

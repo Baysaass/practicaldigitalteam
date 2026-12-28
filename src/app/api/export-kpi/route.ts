@@ -245,25 +245,39 @@ export async function GET(req: NextRequest) {
       ws1.getCell("B9").value = `${displayQuarter} улиралд мэдээллийн технологийн хөгжүүлэлт, системийн найдвартай ажиллагаа, үндсэн даалгавруудыг чанартай биелүүлэх зорилт тавин ажиллав.\n\nХэрэгжүүлсэн гол төсөл, ажлууд:\n${taskHighlights || "- Төлөвлөгөөт ажлуудыг хуваарийн дагуу бүрэн гүйцэтгэв."}`;
     }
 
-    if (aiContent.executiveSummary?.resultsSummary) {
-      ws1.getCell("B19").value = `${aiContent.executiveSummary.resultsSummary}\n\nДэлгэрэнгүй задаргааг '02_Ажлын_жагсаалт' хуудаснаас үзнэ үү.`;
+    const ai = aiContent.executiveSummary;
+    if (ai) {
+      const font = { name: "Times New Roman", size: 10, color: { argb: "FF1F2933" } };
+      ws1.getCell("B19").value = {
+        richText: [
+          { font, text: ai.resultsSummary },
+          ...ai.highlights.flatMap((h) => [
+            { font: { ...font, bold: true }, text: `\n\n${h.title}: ` },
+            { font, text: h.text },
+          ]),
+          { font, text: "\n\nДэлгэрэнгүй задаргааг '02_Ажлын_жагсаалт' хуудаснаас үзнэ үү." },
+        ],
+      };
     } else {
-      ws1.getCell("B19").value = `Тайлант хугацаанд нийт ${totalCount} даалгавраас ${doneCount} ажлыг (${completionPct}% биелэлттэй) дуусгасан.\n\nДэлгэрэнгүй задаргааг '02_Ажлын_жагсаалт' хуудаснаас үзнэ үү.`;
+      ws1.getCell("B19").value = `Тайлант хугацаанд нийт ${totalCount} даалгавраас ${doneCount} ажлыг (${completionPct}% биелэлттэй) амжилттай дуусгасан.\n\nДэлгэрэнгүй задаргааг '02_Ажлын_жагсаалт' хуудаснаас үзнэ үү.`;
     }
 
     // Training / Development / Social
     ws1.getCell("B20").value =
       rating?.training ||
+      ai?.training ||
       "Дотоод болон мэргэжлийн сургалт, технологийн семинар, багийн мэдлэг хуваалцах үйл ажиллагаанд идэвхтэй оролцсон.";
 
     // Voluntary initiatives
     ws1.getCell("B21").value =
       rating?.voluntary ||
+      ai?.initiatives ||
       "Системийн архитектур, CI/CD автоматжуулалт, ажлын урсгалыг оновчлох чиглэлээр санал санаачилга гарган хэрэгжүүлсэн.";
 
     // Areas for improvement
     ws1.getCell("B22").value =
       rating?.improvements ||
+      ai?.improvements ||
       "Ажлын даалгаврын хуваарилалт, эрсдэлийн үнэлгээ болон даалгавар хоорондын уялдааг улам нарийвчлан сайжруулах.";
 
     // Leadership conclusion
@@ -272,8 +286,19 @@ export async function GET(req: NextRequest) {
     } else if (rating?.note) {
       ws1.getCell("B23").value = `Удирдлагын үнэлгээ: ${rating.note}\nХамтын ажиллагаа: ${rating.collab || 5}/5, Харилцаа: ${rating.comm || 5}/5, Санаачилга: ${rating.init || 5}/5, Хариуцлага: ${rating.resp || 5}/5.`;
     } else {
-      ws1.getCell("B23").value = `Тайлант ${displayQuarter} хугацаанд төлөвлөгдсөн ажлын даалгавруудыг ${onTimePct}% хугацаанд нь, хариуцлагатайгаар чанартай гүйцэтгэсэн байна.`;
+      ws1.getCell("B23").value =
+        ai?.conclusion || `Тайлант ${displayQuarter} хугацаанд төлөвлөгдсөн ажлын даалгавруудыг хариуцлагатайгаар гүйцэтгэсэн байна.`;
     }
+
+    // Excel does not grow rows for merged cells, so size them to their text (B:H is merged)
+    const fitRow = (row: number) => {
+      const value = ws1.getCell(`B${row}`).value;
+      const text = value && typeof value === "object" && "richText" in value ? value.richText.map((r) => r.text).join("") : String(value ?? "");
+      const width = ["B", "C", "D", "E", "F", "G", "H"].reduce((sum, c) => sum + (ws1.getColumn(c).width ?? 9), 0);
+      const lines = text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / width)), 0);
+      ws1.getRow(row).height = Math.min(409, Math.max(30, lines * 14 + 8)); // 409pt is Excel's limit
+    };
+    [9, 19, 20, 21, 22, 23].forEach(fitRow);
 
     // Attendance & Vacation (Row 26)
     ws1.getCell("B26").value = Number(rating?.lateMinutes ?? 0);
@@ -374,26 +399,47 @@ export async function GET(req: NextRequest) {
 
     // Precompute summary results in Sheet 1 while retaining formulas
     const lastRow = Math.max(6, totalPopulatedRows);
-    ws1.getCell("C12").value = {
-      formula: `IFERROR(AVERAGE('02_Ажлын_жагсаалт'!I6:I${lastRow}),0)`,
-      result: totalCount > 0 ? doneCount / totalCount : 1,
-    };
+    const written = Array.from({ length: currentRow - 6 }, (_, i) => {
+      const cell = (c: string) => ws2.getCell(`${c}${i + 6}`).value;
+      const done = cell("D") === "Дууссан";
+      const due = String(cell("F") ?? "");
+      const finished = String(cell("G") ?? "");
+      return {
+        routine: String(cell("B")).startsWith("[Тогтмол"),
+        done,
+        // same rule as the H column formula
+        onTime: !!finished && !!due && finished <= due,
+        quality: Number(cell("J")) || 0,
+      };
+    });
+    const rows = written.length;
+    const done = written.filter((w) => w.done).length;
+    const onTime = written.filter((w) => w.onTime).length;
+    const late = written.filter((w) => w.done && !w.onTime).length;
+    const routine = written.filter((w) => w.routine).length;
+    const routineDone = written.filter((w) => w.routine && w.done).length;
+    const quality = rows ? written.reduce((a, w) => a + w.quality, 0) / rows : 0;
+    const reopened = mainTasks.filter((t) => t.reopens > 0).length;
+    const pct = (n: number) => (rows ? Math.round((n / rows) * 100) : 0);
+
+    ws1.getCell("C12").value = { formula: `IFERROR(AVERAGE('02_Ажлын_жагсаалт'!I6:I${lastRow}),0)`, result: rows ? done / rows : 0 };
     ws1.getCell("C13").value = {
       formula: `IFERROR(COUNTIF('02_Ажлын_жагсаалт'!H6:H${lastRow},"Тийм")/COUNTIF('02_Ажлын_жагсаалт'!B6:B${lastRow},"<>"),0)`,
-      result: totalCount > 0 ? onTimeCount / totalCount : 1,
+      result: rows ? onTime / rows : 0,
     };
-    ws1.getCell("C14").value = {
-      formula: `IFERROR(AVERAGE('02_Ажлын_жагсаалт'!J6:J${lastRow}),0)`,
-      result: 9.8,
-    };
-    ws1.getCell("C15").value = {
-      formula: `COUNTA('02_Ажлын_жагсаалт'!B6:B${lastRow})`,
-      result: totalCount,
-    };
-    ws1.getCell("C16").value = {
-      formula: `COUNTIF('02_Ажлын_жагсаалт'!D6:D${lastRow},"Дууссан")`,
-      result: doneCount,
-    };
+    ws1.getCell("C14").value = { formula: `IFERROR(AVERAGE('02_Ажлын_жагсаалт'!J6:J${lastRow}),0)`, result: quality };
+    ws1.getCell("C15").value = { formula: `COUNTA('02_Ажлын_жагсаалт'!B6:B${lastRow})`, result: rows };
+    ws1.getCell("C16").value = { formula: `COUNTIF('02_Ажлын_жагсаалт'!D6:D${lastRow},"Дууссан")`, result: done };
+
+    ws1.getCell("E12").value =
+      `${displayQuarter} улиралд нийт ${rows} ажлаас ${done} нь дууссан (${pct(done)}%)` + (rows > done ? `, ${rows - done} ажил үргэлжилж байна.` : ".");
+    ws1.getCell("E13").value =
+      `${onTime} ажил төлөвлөсөн хугацаандаа дууссан (${pct(onTime)}%)` +
+      [late ? `${late} нь хугацаа хэтэрч дууссан` : "", rows > done ? `${rows - done} нь дуусаагүй` : ""].filter(Boolean).map((s) => `, ${s}`).join("") + ".";
+    ws1.getCell("E14").value =
+      `Чанарын дундаж үнэлгээ ${quality.toFixed(1)}/10. ` + (reopened ? `${reopened} ажил дахин нээгдэж засагдсан.` : "Дууссаны дараа дахин нээгдсэн ажил байхгүй.");
+    ws1.getCell("E15").value = `Jira дээрх ${rows - routine} үндсэн даалгавар` + (routine ? `, ${routine} тогтмол үүрэг.` : ".");
+    ws1.getCell("E16").value = `Дууссан ${done} ажлын ${done - routineDone} нь Jira даалгавар` + (routine ? `, ${routineDone} нь тогтмол үүрэг.` : ".");
 
     const buffer = await wb.xlsx.writeBuffer();
     const safePerson = person.replace(/[^\wЀ-ӿ-]+/g, "_");
