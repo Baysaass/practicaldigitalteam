@@ -50,7 +50,7 @@ export async function WithView({
       ) : (
         <Notice
           title="Өгөгдөл алга байна"
-          text="Jira-ийн тохиргоог (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_JQL) хийгээд дээд талын «Jira-аас татах» товчийг дарна уу. Цаашид өдөр бүр автоматаар татагдана."
+          text="Jira-ийн тохиргоог (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN) шалгана уу. Өгөгдөл автоматаар, цаг бүр татагдана."
         />
       )}
     </>

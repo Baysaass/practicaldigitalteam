@@ -11,7 +11,8 @@ import { parseSprintNameDates } from "@/lib/metrics";
 import { generateKpiAiContent, type TaskForAi } from "@/lib/ai-kpi";
 import { isZakiAuthorized, verifyPersonKpiPassword } from "@/app/actions";
 
-export const maxDuration = 60;
+// AI text for a long task list takes a while
+export const maxDuration = 300;
 
 export async function GET(req: NextRequest) {
   await connection();
@@ -168,23 +169,27 @@ export async function GET(req: NextRequest) {
     ws1.getCell("F6").value = todayStr;
     ws1.getCell("H6").value = profile.manager;
 
-    // Build automated summaries for goals and work done
-    const isSub = (t: (typeof quarterTasks)[number]) =>
-      !!t.parentKey || t.type?.toLowerCase() === "sub-task" || t.type?.toLowerCase() === "subtask" || !!t.parentSummary;
+    // The report lists main tasks only. Sub-tasks get no rows and are not counted;
+    // they only serve as source material for their parent's AI text.
+    const isSub = (t: (typeof quarterTasks)[number]) => /sub-?task|дэд/i.test(t.type ?? "");
 
     const mainTasks = quarterTasks.filter((t) => !isSub(t));
-    const subTasks = quarterTasks.filter((t) => isSub(t));
+    const subtasksByParent = new Map<string, string[]>();
+    for (const t of quarterTasks) {
+      if (!isSub(t) || !t.parentKey) continue;
+      const list = subtasksByParent.get(t.parentKey) ?? [];
+      list.push(`${t.summary} (${t.statusCategory === "done" ? "дууссан" : "явагдаж байгаа"})`);
+      subtasksByParent.set(t.parentKey, list);
+    }
 
-    const doneTasks = quarterTasks.filter((t) => t.statusCategory === "done");
-    const mainDoneTasks = mainTasks.filter((t) => t.statusCategory === "done");
-    const subDoneTasks = subTasks.filter((t) => t.statusCategory === "done");
+    const doneTasks = mainTasks.filter((t) => t.statusCategory === "done");
 
     const doneCount = doneTasks.length;
-    const totalCount = quarterTasks.length;
+    const totalCount = mainTasks.length;
     const completionPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 100;
 
     let onTimeCount = 0;
-    quarterTasks.forEach((t) => {
+    mainTasks.forEach((t) => {
       const isDone = t.statusCategory === "done";
       const due = getTaskDue(t);
       const isPastMonthTask = Boolean(
@@ -201,23 +206,19 @@ export async function GET(req: NextRequest) {
 
     const onTimePct = totalCount > 0 ? Math.round((onTimeCount / totalCount) * 100) : 100;
 
-    // Prepare tasks payload and generate AI descriptions if OPENAI_API_KEY is available
-    const tasksForAi: TaskForAi[] = quarterTasks.map((t) => {
-      const isSubtask = isSub(t);
-      const parentTitle = t.parentSummary || t.parentKey || "";
-      return {
-        key: t.key,
-        summary: t.summary,
-        type: t.type,
-        status: t.status,
-        isDone: t.statusCategory === "done",
-        isSub: isSubtask,
-        description: t.description,
-        resolutionNotes: t.resolutionNotes,
-        parentTitle: isSubtask ? parentTitle : null,
-        storyPoints: t.storyPoints,
-      };
-    });
+    // Source material for the AI descriptions
+    const tasksForAi: TaskForAi[] = mainTasks.map((t) => ({
+      key: t.key,
+      summary: t.summary,
+      type: t.type,
+      status: t.status,
+      isDone: t.statusCategory === "done",
+      description: t.description,
+      comments: t.resolutionNotes,
+      subtasks: subtasksByParent.get(t.key) ?? [],
+      resolvedAt: t.resolvedAt ? dayKey(t.resolvedAt) : null,
+      storyPoints: t.storyPoints,
+    }));
 
     const aiContent = await generateKpiAiContent(
       profile.fullName,
@@ -226,40 +227,27 @@ export async function GET(req: NextRequest) {
       {
         total: totalCount,
         done: doneCount,
-        mainTotal: mainTasks.length,
-        mainDone: mainDoneTasks.length,
-        subTotal: subTasks.length,
-        subDone: subDoneTasks.length,
         completionPct,
         onTimePct,
       },
       profile
     );
 
-    const formatTaskForSummary = (t: (typeof quarterTasks)[number]) => {
-      const isSubtask = isSub(t);
-      if (isSubtask) {
-        const parent = t.parentSummary || t.parentKey || "Үндсэн төсөл";
-        return `• [II зэрэглэл · Дэд ажил - ${parent}] ${t.key}: ${t.summary} (${t.storyPoints ? `${t.storyPoints} SP` : "Хийгдсэн"})`;
-      }
-      return `• [I зэрэглэл · Үндсэн даалгавар] ${t.key}: ${t.summary} (${t.storyPoints ? `${t.storyPoints} SP` : "Хийгдсэн"})`;
-    };
-
-    const taskHighlights = [
-      ...mainDoneTasks.slice(0, 10).map(formatTaskForSummary),
-      ...subDoneTasks.slice(0, 5).map(formatTaskForSummary),
-    ].join("\n");
+    const taskHighlights = doneTasks
+      .slice(0, 10)
+      .map((t) => `• ${t.key}: ${t.summary}${t.storyPoints ? ` (${t.storyPoints} SP)` : ""}`)
+      .join("\n");
 
     if (aiContent.executiveSummary?.goalsSummary) {
       ws1.getCell("B9").value = `${aiContent.executiveSummary.goalsSummary}\n\nХэрэгжүүлсэн гол төсөл, ажлууд:\n${taskHighlights || "- Төлөвлөгөөт ажлуудыг хуваарийн дагуу бүрэн гүйцэтгэв."}`;
     } else {
-      ws1.getCell("B9").value = `${displayQuarter} улиралд мэдээллийн технологийн хөгжүүлэлт, системийн найдвартай ажиллагаа, I зэрэглэлийн үндсэн болон II зэрэглэлийн дэд даалгавруудыг чанартай биелүүлэх зорилт тавин ажиллав.\n\nХэрэгжүүлсэн гол төсөл, ажлууд:\n${taskHighlights || "- Төлөвлөгөөт ажлуудыг хуваарийн дагуу бүрэн гүйцэтгэв."}`;
+      ws1.getCell("B9").value = `${displayQuarter} улиралд мэдээллийн технологийн хөгжүүлэлт, системийн найдвартай ажиллагаа, үндсэн даалгавруудыг чанартай биелүүлэх зорилт тавин ажиллав.\n\nХэрэгжүүлсэн гол төсөл, ажлууд:\n${taskHighlights || "- Төлөвлөгөөт ажлуудыг хуваарийн дагуу бүрэн гүйцэтгэв."}`;
     }
 
     if (aiContent.executiveSummary?.resultsSummary) {
       ws1.getCell("B19").value = `${aiContent.executiveSummary.resultsSummary}\n\nДэлгэрэнгүй задаргааг '02_Ажлын_жагсаалт' хуудаснаас үзнэ үү.`;
     } else {
-      ws1.getCell("B19").value = `Тайлант хугацаанд нийт ${totalCount} даалгавраас ${doneCount} ажлыг (${completionPct}% биелэлттэй) амжилттай дуусгасан.\nҮүнд:\n- I Зэрэглэл (Үндсэн даалгавар): Нийт ${mainTasks.length}-аас ${mainDoneTasks.length} ажлыг бие даан бүрэн гүйцэтгэсэн.\n- II Зэрэглэл (Дэд даалгавар): Нийт ${subTasks.length}-аас ${subDoneTasks.length} дэд ажлыг багийн төслийн хүрээнд гүйцэтгэсэн.\n\nДэлгэрэнгүй задаргааг '02_Ажлын_жагсаалт' хуудаснаас үзнэ үү.`;
+      ws1.getCell("B19").value = `Тайлант хугацаанд нийт ${totalCount} даалгавраас ${doneCount} ажлыг (${completionPct}% биелэлттэй) дуусгасан.\n\nДэлгэрэнгүй задаргааг '02_Ажлын_жагсаалт' хуудаснаас үзнэ үү.`;
     }
 
     // Training / Development / Social
@@ -311,8 +299,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Second: Populate all Jira tasks organized by rank (I зэрэглэл - Үндсэн ажил, II зэрэглэл - Дэд ажил)
-    const sortedMainTasks = [...mainTasks].sort((a, b) => {
+    // Second: Jira main tasks, finished first
+    const orderedTasks = [...mainTasks].sort((a, b) => {
       const aDone = a.statusCategory === "done" ? 0 : 1;
       const bDone = b.statusCategory === "done" ? 0 : 1;
       if (aDone !== bDone) return aDone - bDone;
@@ -320,19 +308,6 @@ export async function GET(req: NextRequest) {
       if (spDiff !== 0) return spDiff;
       return (b.resolvedAt?.getTime() ?? 0) - (a.resolvedAt?.getTime() ?? 0);
     });
-
-    const sortedSubTasks = [...subTasks].sort((a, b) => {
-      const pA = a.parentSummary || a.parentKey || "";
-      const pB = b.parentSummary || b.parentKey || "";
-      const pDiff = pA.localeCompare(pB);
-      if (pDiff !== 0) return pDiff;
-      const aDone = a.statusCategory === "done" ? 0 : 1;
-      const bDone = b.statusCategory === "done" ? 0 : 1;
-      if (aDone !== bDone) return aDone - bDone;
-      return (b.resolvedAt?.getTime() ?? 0) - (a.resolvedAt?.getTime() ?? 0);
-    });
-
-    const orderedTasks = [...sortedMainTasks, ...sortedSubTasks];
 
     orderedTasks.forEach((t) => {
       const r = currentRow++;
@@ -357,39 +332,12 @@ export async function GET(req: NextRequest) {
       }
       const qualityScore = t.reopens === 0 ? 10 : t.reopens === 1 ? 8 : 6;
 
-      const isSubtask = isSub(t);
-      const parentTitle = t.parentSummary || t.parentKey || "";
-
-      // Column B: Ажил / төслийн нэр (Rank I vs Rank II clearly marked)
-      let taskName = "";
-      if (isSubtask) {
-        taskName = `[II зэрэглэл · Дэд ажил · ${parentTitle ? `${parentTitle} · ` : ""}${t.key}] ${t.summary}`;
-      } else {
-        taskName = `[I зэрэглэл · Үндсэн даалгавар · ${t.key}] ${t.summary}`;
-      }
-      ws2.getCell(`B${r}`).value = taskName;
+      // Column B: Ажил / төслийн нэр
+      ws2.getCell(`B${r}`).value = `[${t.key}] ${t.summary}`;
 
       // Column C: Зорилттой холбоо / хариуцсан үүрэг (AI generated or fallback)
       const aiItem = aiContent.tasksMap.get(t.key);
-      if (aiItem?.roleDesc) {
-        ws2.getCell(`C${r}`).value = aiItem.roleDesc;
-      } else {
-        let roleDesc = "";
-        if (isSubtask) {
-          roleDesc = `II зэрэглэл · Дэд даалгавар (Оролцсон): ${t.summary}`;
-          if (t.description) {
-            const cleanDesc = t.description.replace(/\s+/g, " ").trim();
-            roleDesc += ` — ${cleanDesc.slice(0, 140)}${cleanDesc.length > 140 ? "..." : ""}`;
-          }
-        } else {
-          roleDesc = `I зэрэглэл · Үндсэн даалгавар (Бүхэлд нь хариуцан гүйцэтгэсэн): ${t.summary}`;
-          if (t.description) {
-            const cleanDesc = t.description.replace(/\s+/g, " ").trim();
-            roleDesc += ` — ${cleanDesc.slice(0, 140)}${cleanDesc.length > 140 ? "..." : ""}`;
-          }
-        }
-        ws2.getCell(`C${r}`).value = roleDesc;
-      }
+      ws2.getCell(`C${r}`).value = aiItem?.roleDesc ?? `${profile.role} чиглэлийн хүрээнд «${t.summary}» ажлыг хариуцан гүйцэтгэсэн.`;
 
       ws2.getCell(`D${r}`).value = isDone ? "Дууссан" : "Явагдаж байна";
       ws2.getCell(`E${r}`).value = startStr;
@@ -398,27 +346,13 @@ export async function GET(req: NextRequest) {
       ws2.getCell(`I${r}`).value = isDone ? 1.0 : 0.0;
       ws2.getCell(`J${r}`).value = qualityScore;
 
-      // Column K: Тайлбар / нотолгоо (AI generated or fallback)
-      if (aiItem?.evidence) {
-        ws2.getCell(`K${r}`).value = aiItem.evidence;
-      } else {
-        const notesParts: string[] = [];
-        notesParts.push(isSubtask ? "II зэрэглэл · Дэд ажил" : "I зэрэглэл · Үндсэн ажил");
-        if (t.description) {
-          const cleanDesc = t.description.replace(/\s+/g, " ").trim();
-          notesParts.push(`Шаардлага: ${cleanDesc.slice(0, 180)}${cleanDesc.length > 180 ? "..." : ""}`);
-        }
-        if (t.resolutionNotes) {
-          const cleanRes = t.resolutionNotes.replace(/\s+/g, " ").trim();
-          notesParts.push(`Гүйцэтгэл: ${cleanRes.slice(0, 180)}${cleanRes.length > 180 ? "..." : ""}`);
-        }
-        if (t.storyPoints) {
-          notesParts.push(`Үнэлгээ: ${t.storyPoints} Story Points`);
-        } else {
-          notesParts.push(`Төлөв: ${t.status || "Дууссан"}`);
-        }
-        ws2.getCell(`K${r}`).value = notesParts.join(" | ");
-      }
+      // Column K: Тайлбар / нотолгоо. Never the raw Jira comments: AI text, or the recorded facts.
+      ws2.getCell(`K${r}`).value =
+        aiItem?.evidence ??
+        [
+          isDone ? `Jira дээр ${resStr} өдөр дууссан төлөвт шилжсэн (${t.key}).` : `Jira дээр «${t.status}» төлөвт байна (${t.key}).`,
+          t.storyPoints ? `Үнэлгээ: ${t.storyPoints} SP.` : "",
+        ].filter(Boolean).join(" ");
     });
 
     const totalPopulatedRows = currentRow - 1;

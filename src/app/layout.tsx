@@ -4,8 +4,9 @@ import { Suspense } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
-import { MobileNavSheet, Nav, SyncButton, ThemeToggle } from "@/components/shell";
+import { MobileNavSheet, Nav, ThemeToggle } from "@/components/shell";
 import { SyncStatus } from "@/components/sync-status";
+import { AutoRefresh } from "@/components/auto-refresh";
 import "./globals.css";
 
 const inter = Inter({ variable: "--font-sans", subsets: ["latin", "cyrillic"] });
@@ -31,7 +32,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Suspense fallback={null}>
                 <SyncStatus />
               </Suspense>
-              <SyncButton />
               <ThemeToggle />
             </header>
             <div className="flex">
@@ -46,6 +46,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 {children}
               </main>
             </div>
+            <AutoRefresh />
             <Toaster richColors position="bottom-right" />
           </TooltipProvider>
         </ThemeProvider>

@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Avatar, GradePill, Pill } from "@/components/pill";
-import { clearZakiPin, saveKpiProfile, saveRating, saveWeights, syncNow, verifyZakiPin, updateZakiPin, setPersonStatus, removePerson, restorePerson, getAllPersonKpiPasswords, type KpiProfileInput } from "@/app/actions";
+import { clearZakiPin, saveKpiProfile, saveRating, saveWeights, verifyZakiPin, updateZakiPin, setPersonStatus, removePerson, restorePerson, getAllPersonKpiPasswords, type KpiProfileInput } from "@/app/actions";
 import { generateDefaultKpiPassword } from "@/lib/kpi-password";
 import type { View } from "@/lib/data";
 import { METRICS, QUAL, isPersonOnLeave, type Weights } from "@/lib/metrics";
@@ -165,7 +165,6 @@ export function ZakiAdmin({ view, initialAuthorized }: { view: View; initialAuth
         </div>
 
         <div className="flex items-center gap-2">
-          <SyncButtonAdmin />
           <Button variant="outline" size="sm" onClick={() => setChangePinOpen(true)}>
             <KeyRound className="size-4" />
             PIN код солих
@@ -351,27 +350,6 @@ function WeightsForm({ weights }: { weights: Weights }) {
         ))}
       </CardContent>
     </Card>
-  );
-}
-
-function SyncButtonAdmin() {
-  const [pending, start] = useTransition();
-  return (
-    <Button
-      variant="secondary"
-      size="sm"
-      loading={pending}
-      icon={<RefreshCw className="size-3.5" />}
-      onClick={() =>
-        start(async () => {
-          const r = await syncNow();
-          if (r.ok) toast.success(r.message);
-          else toast.error(r.message);
-        })
-      }
-    >
-      {pending ? "Татаж байна…" : "Jira-аас татах"}
-    </Button>
   );
 }
 

@@ -2,10 +2,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useState } from "react";
 import { useTheme } from "next-themes";
-import { Award, LayoutDashboard, Lock, Menu, Moon, RefreshCw, Sun } from "lucide-react";
-import { toast } from "sonner";
+import { Award, LayoutDashboard, Lock, Menu, Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -14,7 +13,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { syncNow } from "@/app/actions";
 import { cn } from "@/lib/utils";
 
 export const NAV = [
@@ -115,26 +113,5 @@ export function ThemeToggle() {
       }
       onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
     />
-  );
-}
-
-export function SyncButton() {
-  const [pending, start] = useTransition();
-  return (
-    <Button
-      variant="secondary"
-      size="sm"
-      loading={pending}
-      icon={<RefreshCw className="size-3.5" />}
-      onClick={() =>
-        start(async () => {
-          const r = await syncNow();
-          if (r.ok) toast.success(r.message);
-          else toast.error(r.message);
-        })
-      }
-    >
-      {pending ? "Татаж байна…" : "Jira-аас татах"}
-    </Button>
   );
 }

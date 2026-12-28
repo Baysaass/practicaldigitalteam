@@ -17,13 +17,33 @@ function excludedSet<T extends PgTable>(table: T, skip: string[]) {
 // Jira JQL dates: "yyyy/MM/dd HH:mm" (interpreted in the Jira user's timezone; we overlap by a day)
 const jqlDate = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ").replace(/-/g, "/");
 
+const HOUR = 3_600_000;
+// a "running" row older than this belongs to a run that was killed (function timeout)
+const RUN_TIMEOUT = 10 * 60_000;
+
+async function latestRun(db: Awaited<ReturnType<typeof getDb>>) {
+  const [run] = await db.select().from(syncRuns).orderBy(desc(syncRuns.startedAt)).limit(1);
+  return run;
+}
+
+/** Sync when nothing has been attempted for an hour. Called in the background on page views. */
+export async function syncIfStale() {
+  const last = await latestRun(await getDb());
+  if (last && Date.now() - last.startedAt.getTime() < HOUR) return;
+  await runSync("auto");
+}
+
 /**
- * Pull issues updated since the last successful sync (first run: JIRA_INITIAL_DAYS) and upsert them.
- * Runs daily from Vercel Cron and on demand from the dashboard.
+ * Pull issues from every Jira space and upsert them: the whole history on the first run
+ * (or when the filter changes), afterwards only what changed since the last successful sync.
  */
-export async function runSync(trigger: "cron" | "manual", full: boolean = false) {
+export async function runSync(trigger: "cron" | "auto", full: boolean = false) {
   const db = await getDb();
   const cfg = jiraConfig();
+  const active = await latestRun(db);
+  if (active?.status === "running" && Date.now() - active.startedAt.getTime() < RUN_TIMEOUT) {
+    return { issues: 0, sprints: 0, skipped: true };
+  }
   const [run] = await db.insert(syncRuns).values({ trigger, status: "running" }).returning();
   try {
     const [prev] = await db
@@ -32,8 +52,9 @@ export async function runSync(trigger: "cron" | "manual", full: boolean = false)
       .where(eq(syncRuns.status, "ok"))
       .orderBy(desc(syncRuns.startedAt))
       .limit(1);
-    const since = !full && prev?.startedAt ? new Date(prev.startedAt.getTime() - 86_400_000) : null;
-    const jql = `(${cfg.jql}) AND updated >= ${since ? `"${jqlDate(since)}"` : `-${cfg.initialDays}d`} ORDER BY updated ASC`;
+    const sameFilter = prev?.message?.startsWith(`(${cfg.jql})`);
+    const since = !full && sameFilter ? new Date(prev.startedAt.getTime() - 86_400_000) : null;
+    const jql = `(${cfg.jql})${since ? ` AND updated >= "${jqlDate(since)}"` : ""} ORDER BY updated ASC`;
 
     const raw = await searchIssues(cfg, jql);
     const sprintMap = new Map<number, JiraSprint>();

@@ -10,7 +10,6 @@ export type JiraConfig = {
   jql: string;
   spField: string;
   sprintField: string;
-  initialDays: number;
   doneNames: Set<string>;
 };
 
@@ -25,10 +24,10 @@ export function jiraConfig(): JiraConfig {
     deployment,
     // Cloud: email + API token (Basic). Server/DC: Personal Access Token (Bearer).
     auth: email ? `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}` : `Bearer ${token}`,
-    jql: process.env.JIRA_JQL || "project = IT",
+    // Every space the token can see. Set JIRA_SYNC_FILTER only to narrow it down.
+    jql: process.env.JIRA_SYNC_FILTER || "project is not EMPTY",
     spField: process.env.JIRA_STORY_POINTS_FIELD || "customfield_10016",
     sprintField: process.env.JIRA_SPRINT_FIELD || "customfield_10020",
-    initialDays: Number(process.env.JIRA_INITIAL_DAYS || 120),
     doneNames: new Set(
       (process.env.JIRA_DONE_STATUSES || "Done, Closed, Resolved, Дууссан, Хийгдсэн, Хаагдсан")
         .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),

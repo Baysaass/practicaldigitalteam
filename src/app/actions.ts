@@ -6,7 +6,6 @@ import { getDb } from "@/db";
 import { managerRatings, settings } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { DEFAULT_WEIGHTS, METRICS, QUAL, type Weights } from "@/lib/metrics";
-import { runSync } from "@/lib/sync";
 import { generateDefaultKpiPassword } from "@/lib/kpi-password";
 
 export async function getZakiPin(): Promise<string> {
@@ -68,16 +67,6 @@ export async function isZakiAuthorized(): Promise<boolean> {
   const c = await cookies();
   const token = c.get("zaki_token")?.value;
   return token === "authorized";
-}
-
-export async function syncNow(): Promise<{ ok: boolean; message: string }> {
-  try {
-    const r = await runSync("manual");
-    refresh();
-    return { ok: true, message: `${r.issues} task, ${r.sprints} sprint шинэчлэгдлээ` };
-  } catch (e) {
-    return { ok: false, message: e instanceof Error ? e.message : String(e) };
-  }
 }
 
 const QUAL_KEYS = QUAL.map(([k]) => k) as string[];
